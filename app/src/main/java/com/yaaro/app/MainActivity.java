@@ -17,8 +17,6 @@ import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import java.io.IOException;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -41,7 +39,7 @@ import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String YAARO_URL = "https://qyaaro.github.io/yaaro-web/";
+    private static final String YAARO_URL = "https://reliable-tarsier-fdbc17.netlify.app/";
     private static final int PERMISSION_REQUEST_CODE = 1001;
 
     public static volatile boolean isAppForeground = false;
@@ -404,27 +402,6 @@ public void chooseRingtone() {
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
-            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                // Feature-branch test APK only: serve the reviewed web feature HTML
-                // at the existing trusted HTTPS origin. Never intercept Firebase APIs.
-                Uri uri = request.getUrl();
-                if (request.isForMainFrame() && "GET".equalsIgnoreCase(request.getMethod()) &&
-                        YAARO_URL.equals(uri.toString())) {
-                    try {
-                        WebResourceResponse response = new WebResourceResponse(
-                            "text/html", "UTF-8",
-                            getAssets().open("qa_auth_preview.html"));
-                        response.setResponseHeaders(java.util.Collections.singletonMap(
-                            "Cache-Control", "no-store"));
-                        return response;
-                    } catch (IOException e) {
-                        Log.e("YaaroAuthPreview", "Bundled web preview unavailable", e);
-                    }
-                }
-                return super.shouldInterceptRequest(view, request);
-            }
-
-            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri target = request.getUrl();
                 if (!request.isForMainFrame()) {
@@ -564,16 +541,16 @@ public void chooseRingtone() {
 
     private boolean isTrustedYaaroOrigin(Uri uri) {
         return uri != null && "https".equalsIgnoreCase(uri.getScheme()) &&
-                "qyaaro.github.io".equalsIgnoreCase(uri.getHost()) &&
+                "reliable-tarsier-fdbc17.netlify.app".equalsIgnoreCase(uri.getHost()) &&
                 uri.getPort() == -1;
     }
 
     private boolean isTrustedYaaroUri(Uri uri) {
         if (uri == null || !"https".equalsIgnoreCase(uri.getScheme()) ||
-                !"qyaaro.github.io".equalsIgnoreCase(uri.getHost()) ||
+                !"reliable-tarsier-fdbc17.netlify.app".equalsIgnoreCase(uri.getHost()) ||
                 uri.getPort() != -1) return false;
         String path = uri.getPath();
-        return "/yaaro-web/".equals(path) || "/yaaro-web/index.html".equals(path);
+        return "/".equals(path) || "/index.html".equals(path);
     }
 
     private boolean isTrustedYaaroPage() {
