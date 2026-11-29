@@ -11,6 +11,8 @@ import org.webrtc.SessionDescription;
 import java.util.HashMap;
 import java.util.Map;
 import com.google.firebase.database.ValueEventListener;
+import com.google.firebase.database.MutableData;
+import com.google.firebase.database.Transaction;
 
 /**
  * Native signaling adapter for the existing calls/{callId} schema.
@@ -30,6 +32,7 @@ public final class NativeCallSignaling {
     private DatabaseReference remoteCandidatesRef;
     private ChildEventListener candidatesListener;
     private String activeCallId;
+    private String activeReceiverUid;
 
     public synchronized void observe(String callId, String receiverUid, Listener listener) {
         if (callId == null || callId.isEmpty() || receiverUid == null || receiverUid.isEmpty() || listener == null) {
@@ -37,6 +40,7 @@ public final class NativeCallSignaling {
         }
         stop();
         activeCallId = callId;
+        activeReceiverUid = receiverUid;
         final String verifiedReceiverUid = receiverUid;
         final String observedCallId = callId;
         callRef = FirebaseDatabase.getInstance().getReference("calls").child(callId);
@@ -95,16 +99,51 @@ public final class NativeCallSignaling {
         remoteCandidatesRef.addChildEventListener(candidatesListener);
     }
 
-    /** Writes SDP answer only when an authorized native answer flow invokes it. */
+    /**
+     * Atomically publishes the native SDP answer and the shared "answered"
+     * status used by the existing web caller. A transaction prevents a late
+     * notification answer from resurrecting a call that the caller already
+     * cancelled or that another device has already answered.
+     */
     public synchronized void publishAnswer(String callId, SessionDescription answer, CompletionListener completion) {
         requireActive(callId);
         if (answer == null || answer.type != SessionDescription.Type.ANSWER) {
             throw new IllegalArgumentException("Valid answer SDP required");
         }
-        Map<String, Object> value = new HashMap<>();
-        value.put("type", "answer");
-        value.put("sdp", answer.description);
-        callRef.child("answer").setValue(value, completion);
+        final String receiverUid = activeReceiverUid;
+        if (receiverUid == null || receiverUid.isEmpty()) {
+            throw new IllegalStateException("Verified receiver is not attached to signaling");
+        }
+        final Map<String, Object> answerValue = new HashMap<>();
+        answerValue.put("type", "answer");
+        answerValue.put("sdp", answer.description);
+        callRef.runTransaction(new Transaction.Handler() {
+            @Override public Transaction.Result doTransaction(MutableData current) {
+                if (current == null || current.getValue() == null ||
+                        !receiverUid.equals(current.child("to").getValue(String.class)) ||
+                        !"voice".equals(current.child("type").getValue(String.class)) ||
+                        !"ringing".equals(current.child("status").getValue(String.class))) {
+                    return Transaction.abort();
+                }
+                current.child("answer").setValue(answerValue);
+                current.child("status").setValue("answered");
+                return Transaction.success(current);
+            }
+
+            @Override public void onComplete(DatabaseError error, boolean committed,
+                    DataSnapshot snapshot) {
+                if (completion == null) return;
+                if (error != null) {
+                    completion.onComplete(error, callRef);
+                } else if (!committed) {
+                    completion.onComplete(DatabaseError.fromException(
+                            new IllegalStateException("Call is no longer ringing for this receiver")),
+                            callRef);
+                } else {
+                    completion.onComplete(null, callRef);
+                }
+            }
+        });
     }
 
     /** Publish local ICE using calls/{callId}/candidates/{localUid}. */
@@ -142,5 +181,6 @@ public final class NativeCallSignaling {
         callRef = null;
         callListener = null;
         activeCallId = null;
+        activeReceiverUid = null;
     }
 }
