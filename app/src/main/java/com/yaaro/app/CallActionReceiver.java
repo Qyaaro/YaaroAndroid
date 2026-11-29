@@ -36,70 +36,20 @@ public class CallActionReceiver extends BroadcastReceiver {
         if (callId == null || callId.trim().isEmpty()) return;
 
         if (YaaroFirebaseMessagingService.ACTION_ACCEPT.equals(action)) {
-            // Preflight only: verify the authenticated receiver and the live
-            // ringing voice call before attempting native answer integration.
-            // Never launch an Activity, publish "accepted", or start the
-            // microphone from this receiver (Android 14 while-in-use limits).
-            final PendingResult acceptResult = goAsync();
-            FirebaseUser receiver = FirebaseAuth.getInstance().getCurrentUser();
-            if (receiver == null || !receiver.isEmailVerified()) {
-                Log.w("YaaroAccept", "Verified native Firebase session required");
-                acceptResult.finish();
-                return;
-            }
-            final String receiverUid = receiver.getUid();
+            // This service start is directly triggered by the user's notification
+            // action. The service re-verifies Firebase ownership before opening
+            // the microphone or creating a WebRTC peer.
+            Intent answer = new Intent(context.getApplicationContext(), NativeCallService.class);
+            answer.setAction(NativeCallService.ACTION_ANSWER);
+            answer.putExtra(NativeCallService.EXTRA_CALL_ID, callId);
             try {
-                FirebaseDatabase.getInstance().getReference("calls").child(callId)
-                    .get().addOnCompleteListener(task -> {
-                        try {
-                            if (!task.isSuccessful() || task.getResult() == null) {
-                                Log.w("YaaroAccept", "Call verification failed");
-                                return;
-                            }
-                            // The account may have changed while Firebase was loading.
-                            // Never authorize an answer for a previous signed-in user.
-                            FirebaseUser current = FirebaseAuth.getInstance().getCurrentUser();
-                            if (current == null || !current.isEmailVerified() ||
-                                    !receiverUid.equals(current.getUid())) {
-                                Log.w("YaaroAccept", "Native receiver changed during preflight");
-                                return;
-                            }
-                            DataSnapshot call = task.getResult();
-                            String to = call.child("to").getValue(String.class);
-                            String type = call.child("type").getValue(String.class);
-                            String status = call.child("status").getValue(String.class);
-                            String callerUid = call.child("from").getValue(String.class);
-                            String offerType = call.child("offer").child("type").getValue(String.class);
-                            String offerSdp = call.child("offer").child("sdp").getValue(String.class);
-                            if (!receiverUid.equals(to) || !"voice".equals(type) ||
-                                    !"ringing".equals(status) ||
-                                    callerUid == null || callerUid.trim().isEmpty() ||
-                                    receiverUid.equals(callerUid)) {
-                                Log.w("YaaroAccept", "Not an eligible ringing voice call");
-                                return;
-                            }
-                            // A native WebRTC answer requires a genuine caller SDP offer.
-                            // Do not claim success or attempt microphone capture if absent.
-                            if (!"offer".equals(offerType) || offerSdp == null ||
-                                    offerSdp.trim().isEmpty()) {
-                                Log.w("YaaroAccept", "Caller WebRTC offer not ready");
-                                return;
-                            }
-                            if (!NativeVoiceAudioPolicy.hasMicrophonePermission(
-                                    context.getApplicationContext())) {
-                                Log.w("YaaroAccept", "RECORD_AUDIO permission not granted");
-                                return;
-                            }
-                            Log.i("YaaroAccept",
-                                    "Verified receiver, ringing call, caller offer and microphone permission; " +
-                                    "background audio service integration pending");
-                        } finally {
-                            acceptResult.finish();
-                        }
-                    });
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    context.getApplicationContext().startForegroundService(answer);
+                } else {
+                    context.getApplicationContext().startService(answer);
+                }
             } catch (RuntimeException error) {
-                Log.e("YaaroAccept", "Call preflight failed", error);
-                acceptResult.finish();
+                Log.e("YaaroAccept", "Unable to start native answer service", error);
             }
             return;
         }
