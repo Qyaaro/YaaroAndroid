@@ -96,22 +96,19 @@ public class YaaroFirebaseMessagingService extends FirebaseMessagingService {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        Intent acceptIntent = new Intent(this, MainActivity.class);
+        Intent acceptIntent = new Intent(this, CallActionReceiver.class);
         acceptIntent.setAction(ACTION_ACCEPT);
-        acceptIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        acceptIntent.putExtra(EXTRA_FCM_ACTION, "accept");
         acceptIntent.putExtra(EXTRA_CALL_ID, callId);
         acceptIntent.putExtra(EXTRA_FROM_NAME, fromName);
+        acceptIntent.putExtra(EXTRA_FCM_ACTION, "accept");
 
-        PendingIntent acceptPending = PendingIntent.getActivity(
+        PendingIntent acceptPending = PendingIntent.getBroadcast(
                 this,
                 notifyId + 1,
                 acceptIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
-
+        
         // Decline → Receiver (ring stop + open app with decline)
         Intent declineIntent = new Intent(this, CallActionReceiver.class);
         declineIntent.setAction(ACTION_DECLINE);
