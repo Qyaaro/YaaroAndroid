@@ -1,4 +1,3 @@
-
 package com.yaaro.app;
 
 import android.content.BroadcastReceiver;
@@ -21,39 +20,57 @@ public class CallActionReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
+        if (intent == null || intent.getAction() == null) return;
 
-        if (intent == null ||
-            !YaaroFirebaseMessagingService.ACTION_DECLINE
-                .equals(intent.getAction())) {
+        String action = intent.getAction();
+        String callId = intent.getStringExtra(
+            YaaroFirebaseMessagingService.EXTRA_CALL_ID
+        );
+        if (callId == null || callId.isEmpty()) return;
+
+        final Context app = context.getApplicationContext();
+        final PendingResult pending = goAsync();
+
+        YaaroRingtonePlayer.stop();
+        YaaroFirebaseMessagingService.cancelCallNotification(app, callId);
+
+        if (YaaroFirebaseMessagingService.ACTION_ACCEPT.equals(action)) {
+            // Save pending accept for WebView
+            app.getSharedPreferences("yaaro", Context.MODE_PRIVATE)
+                .edit()
+                .putString("pending_accept_call_id", callId)
+                .apply();
+
+            // Open app over lock screen
+            Intent open = new Intent(app, MainActivity.class);
+            open.setAction(YaaroFirebaseMessagingService.ACTION_ACCEPT);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            open.putExtra(YaaroFirebaseMessagingService.EXTRA_FCM_ACTION, "accept");
+            open.putExtra(YaaroFirebaseMessagingService.EXTRA_CALL_ID, callId);
+            open.putExtra(
+                YaaroFirebaseMessagingService.EXTRA_FROM_NAME,
+                intent.getStringExtra(YaaroFirebaseMessagingService.EXTRA_FROM_NAME)
+            );
+            app.startActivity(open);
+            pending.finish();
             return;
         }
 
-        final String callId = intent.getStringExtra(
-            YaaroFirebaseMessagingService.EXTRA_CALL_ID
-        );
+        if (!YaaroFirebaseMessagingService.ACTION_DECLINE.equals(action)) {
+            pending.finish();
+            return;
+        }
 
-        if (callId == null || callId.isEmpty()) return;
-
-        final Context appContext = context.getApplicationContext();
-        final PendingResult pendingResult = goAsync();
-
-        YaaroRingtonePlayer.stop();
-
+        // ===== Decline (existing Worker path) =====
         new Thread(() -> {
             try {
                 SharedPreferences prefs =
-                    appContext.getSharedPreferences(
-                        "yaaro", Context.MODE_PRIVATE
-                    );
-
-                String token = prefs.getString(
-                    "firebase_id_token", ""
-                );
-
-                String uid = prefs.getString(
-                    "firebase_uid", ""
-                );
-
+                    app.getSharedPreferences("yaaro", Context.MODE_PRIVATE);
+                String token = prefs.getString("firebase_id_token", "");
+                String uid = prefs.getString("firebase_uid", "");
                 if (token == null || token.isEmpty() ||
                     uid == null || uid.isEmpty()) {
                     Log.e("YaaroDecline", "Missing login session");
@@ -65,57 +82,29 @@ public class CallActionReceiver extends BroadcastReceiver {
                 body.put("callId", callId);
                 body.put("toUid", uid);
 
-                HttpURLConnection connection =
-                    (HttpURLConnection)
-                        new URL(WORKER_URL).openConnection();
-
+                HttpURLConnection c =
+                    (HttpURLConnection) new URL(WORKER_URL).openConnection();
                 try {
-                    connection.setRequestMethod("POST");
-                    connection.setConnectTimeout(5000);
-                    connection.setReadTimeout(5000);
-                    connection.setDoOutput(true);
+                    c.setRequestMethod("POST");
+                    c.setConnectTimeout(5000);
+                    c.setReadTimeout(5000);
+                    c.setDoOutput(true);
+                    c.setRequestProperty("Content-Type", "application/json");
+                    c.setRequestProperty("Authorization", "Bearer " + token);
 
-                    connection.setRequestProperty(
-                        "Content-Type", "application/json"
-                    );
-
-                    connection.setRequestProperty(
-                        "Authorization", "Bearer " + token
-                    );
-
-                    byte[] data = body.toString().getBytes(
-                        StandardCharsets.UTF_8
-                    );
-
-                    try (OutputStream output =
-                             connection.getOutputStream()) {
-                        output.write(data);
+                    byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+                    try (OutputStream os = c.getOutputStream()) {
+                        os.write(bytes);
                     }
-
-                    int response = connection.getResponseCode();
-
-                    if (response >= 200 && response < 300) {
-                        YaaroFirebaseMessagingService
-                            .cancelCallNotification(
-                                appContext, callId
-                            );
-
-                        Log.d("YaaroDecline", "Call rejected");
-                    } else {
-                        Log.e(
-                            "YaaroDecline",
-                            "Worker response: " + response
-                        );
-                    }
-
+                    int code = c.getResponseCode();
+                    Log.d("YaaroDecline", "HTTP " + code);
                 } finally {
-                    connection.disconnect();
+                    c.disconnect();
                 }
-
             } catch (Exception e) {
-                Log.e("YaaroDecline", "Decline failed", e);
+                Log.e("YaaroDecline", "fail", e);
             } finally {
-                pendingResult.finish();
+                pending.finish();
             }
         }).start();
     }
