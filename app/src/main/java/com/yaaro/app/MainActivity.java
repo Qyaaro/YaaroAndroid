@@ -91,7 +91,16 @@ public class MainActivity extends AppCompatActivity {
         );
         setContentView(R.layout.activity_main);
 
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true);
+            setTurnScreenOn(true);
+        }
+        getWindow().addFlags(
+            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED
+                | WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+        );
 
         webView = findViewById(R.id.webview);
         progressBar = findViewById(R.id.progress);
@@ -117,15 +126,22 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void savePendingAcceptFromIntent(Intent intent) {
+ private void savePendingAcceptFromIntent(Intent intent) {
         if (intent == null) return;
-        String action = intent.getStringExtra(
+
+        String fcmAction = intent.getStringExtra(
             YaaroFirebaseMessagingService.EXTRA_FCM_ACTION
         );
         String callId = intent.getStringExtra(
             YaaroFirebaseMessagingService.EXTRA_CALL_ID
         );
-        if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
+        String action = intent.getAction();
+
+        boolean isAccept =
+            "accept".equals(fcmAction)
+                || YaaroFirebaseMessagingService.ACTION_ACCEPT.equals(action);
+
+        if (isAccept && callId != null && !callId.isEmpty()) {
             getSharedPreferences("yaaro", MODE_PRIVATE)
                 .edit()
                 .putString("pending_accept_call_id", callId)
