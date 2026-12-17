@@ -50,6 +50,11 @@
             </intent-filter>
         </service>    
         
+        <service
+            android:name=".CallForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|phoneCall" />
+        
         <receiver
             android:name=".CallActionReceiver"
             android:exported="false">
