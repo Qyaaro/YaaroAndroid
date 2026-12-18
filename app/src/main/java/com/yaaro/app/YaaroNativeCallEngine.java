@@ -1,29 +1,50 @@
 package com.yaaro.app;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioManager;
 import android.util.Log;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.webrtc.AudioSource;
 import org.webrtc.AudioTrack;
 import org.webrtc.DefaultVideoDecoderFactory;
 import org.webrtc.DefaultVideoEncoderFactory;
 import org.webrtc.EglBase;
+import org.webrtc.IceCandidate;
 import org.webrtc.MediaConstraints;
+import org.webrtc.MediaStream;
 import org.webrtc.PeerConnection;
 import org.webrtc.PeerConnectionFactory;
+import org.webrtc.RtpReceiver;
+import org.webrtc.SdpObserver;
+import org.webrtc.SessionDescription;
 import org.webrtc.audio.JavaAudioDeviceModule;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Phase N2-5: native WebRTC factory + local mic.
- * Offer/Answer/ICE (signaling) = N2-6.
+ * Phase N2-6: native callee — offer/answer + ICE via Firebase REST.
  */
 public class YaaroNativeCallEngine {
 
     private static final String TAG = "YaaroNativeCall";
+    private static final String RTDB =
+            "https://mychatapp-179f8-default-rtdb.firebaseio.com";
 
     private static YaaroNativeCallEngine instance;
 
@@ -34,7 +55,13 @@ public class YaaroNativeCallEngine {
     private JavaAudioDeviceModule audioDeviceModule;
     private EglBase eglBase;
     private boolean initialized = false;
+
     private String activeCallId;
+    private String myUid;
+    private String callerUid;
+    private String idToken;
+    private final AtomicBoolean icePollRunning = new AtomicBoolean(false);
+    private final Set<String> seenRemoteIce = new HashSet<>();
 
     public static synchronized YaaroNativeCallEngine get() {
         if (instance == null) instance = new YaaroNativeCallEngine();
@@ -57,9 +84,8 @@ public class YaaroNativeCallEngine {
                 .setUseHardwareNoiseSuppressor(true)
                 .createAudioDeviceModule();
 
-        PeerConnectionFactory.Options pcOptions = new PeerConnectionFactory.Options();
         factory = PeerConnectionFactory.builder()
-                .setOptions(pcOptions)
+                .setOptions(new PeerConnectionFactory.Options())
                 .setAudioDeviceModule(audioDeviceModule)
                 .setVideoEncoderFactory(new DefaultVideoEncoderFactory(
                         eglBase.getEglBaseContext(), true, true))
@@ -68,66 +94,307 @@ public class YaaroNativeCallEngine {
                 .createPeerConnectionFactory();
 
         initialized = true;
-        Log.d(TAG, "PeerConnectionFactory ready");
+        Log.d(TAG, "Factory ready");
     }
 
-    /** Callee Accept — start mic + empty PeerConnection (signaling next step). */
-    public synchronized void startAsCallee(Context context, String callId) {
-        ensureInit(context);
-        activeCallId = callId;
+    public void startAsCallee(Context context, String callId) {
+        final Context app = context.getApplicationContext();
+        new Thread(() -> runCalleeSignaling(app, callId), "yaaro-callee").start();
+    }
 
-        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
-        if (am != null) {
-            am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-            am.setSpeakerphoneOn(false);
-        }
-
-        MediaConstraints audioConstraints = new MediaConstraints();
-        audioSource = factory.createAudioSource(audioConstraints);
-        localAudioTrack = factory.createAudioTrack("yaaro_audio", audioSource);
-        localAudioTrack.setEnabled(true);
-
-        List<PeerConnection.IceServer> iceServers = new ArrayList<>();
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
-        iceServers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
-
-        PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(iceServers);
-        config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
-        config.continualGatheringPolicy =
-                PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
-
-        peerConnection = factory.createPeerConnection(config, new PeerConnection.Observer() {
-            @Override public void onSignalingChange(PeerConnection.SignalingState s) {
-                Log.d(TAG, "signaling=" + s);
+    private void runCalleeSignaling(Context app, String callId) {
+        try {
+            SharedPreferences prefs = app.getSharedPreferences("yaaro", Context.MODE_PRIVATE);
+            idToken = prefs.getString("firebase_id_token", "");
+            myUid = prefs.getString("firebase_uid", "");
+            if (idToken == null || idToken.isEmpty() || myUid == null || myUid.isEmpty()) {
+                Log.e(TAG, "Missing token/uid");
+                return;
             }
-            @Override public void onIceConnectionChange(PeerConnection.IceConnectionState s) {
-                Log.d(TAG, "iceConnection=" + s);
-            }
-            @Override public void onIceConnectionReceivingChange(boolean b) {}
-            @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {
-                Log.d(TAG, "iceGathering=" + s);
-            }
-            @Override public void onIceCandidate(org.webrtc.IceCandidate c) {
-                Log.d(TAG, "local ICE (signaling N2-6)");
-            }
-            @Override public void onIceCandidatesRemoved(org.webrtc.IceCandidate[] c) {}
-            @Override public void onAddStream(org.webrtc.MediaStream s) {}
-            @Override public void onRemoveStream(org.webrtc.MediaStream s) {}
-            @Override public void onDataChannel(org.webrtc.DataChannel d) {}
-            @Override public void onRenegotiationNeeded() {}
-            @Override public void onAddTrack(org.webrtc.RtpReceiver r, org.webrtc.MediaStream[] s) {
-                Log.d(TAG, "remote track (need N2-6 signaling)");
-            }
-        });
 
-        if (peerConnection != null && localAudioTrack != null) {
+            ensureInit(app);
+            activeCallId = callId;
+
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                am.setSpeakerphoneOn(false);
+            }
+
+            // Wait until offer exists (caller may still be publishing)
+            JSONObject callData = null;
+            for (int i = 0; i < 25; i++) {
+                callData = getJson(RTDB + "/calls/" + callId + ".json");
+                if (callData != null && callData.has("offer")) break;
+                Thread.sleep(800);
+            }
+            if (callData == null || !callData.has("offer")) {
+                Log.e(TAG, "No offer for call " + callId);
+                return;
+            }
+
+            callerUid = callData.optString("from", "");
+            JSONObject offerObj = callData.getJSONObject("offer");
+            String offerSdp = offerObj.getString("sdp");
+            String offerType = offerObj.optString("type", "offer");
+            Log.d(TAG, "Got offer from=" + callerUid);
+
+            MediaConstraints audioConstraints = new MediaConstraints();
+            audioSource = factory.createAudioSource(audioConstraints);
+            localAudioTrack = factory.createAudioTrack("yaaro_audio", audioSource);
+            localAudioTrack.setEnabled(true);
+
+            List<PeerConnection.IceServer> iceServers = new ArrayList<>();
+            iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer());
+            iceServers.add(PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer());
+
+            PeerConnection.RTCConfiguration config = new PeerConnection.RTCConfiguration(iceServers);
+            config.sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN;
+            config.continualGatheringPolicy =
+                    PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY;
+
+            peerConnection = factory.createPeerConnection(config, new PeerConnection.Observer() {
+                @Override public void onSignalingChange(PeerConnection.SignalingState s) {
+                    Log.d(TAG, "signaling=" + s);
+                }
+                @Override public void onIceConnectionChange(PeerConnection.IceConnectionState s) {
+                    Log.d(TAG, "iceConnection=" + s);
+                }
+                @Override public void onIceConnectionReceivingChange(boolean b) {}
+                @Override public void onIceGatheringChange(PeerConnection.IceGatheringState s) {
+                    Log.d(TAG, "iceGathering=" + s);
+                }
+                @Override public void onIceCandidate(IceCandidate c) {
+                    if (c == null) return;
+                    new Thread(() -> publishIce(c)).start();
+                }
+                @Override public void onIceCandidatesRemoved(IceCandidate[] c) {}
+                @Override public void onAddStream(MediaStream s) {}
+                @Override public void onRemoveStream(MediaStream s) {}
+                @Override public void onDataChannel(org.webrtc.DataChannel d) {}
+                @Override public void onRenegotiationNeeded() {}
+                @Override public void onAddTrack(RtpReceiver r, MediaStream[] streams) {
+                    Log.d(TAG, "remote track kind=" + (r != null && r.track() != null ? r.track().kind() : "?"));
+                }
+            });
+
+            if (peerConnection == null) {
+                Log.e(TAG, "peerConnection null");
+                return;
+            }
             peerConnection.addTrack(localAudioTrack);
-        }
 
-        Log.d(TAG, "startAsCallee callId=" + callId + " mic ON");
+            SessionDescription remoteOffer =
+                    new SessionDescription(SessionDescription.Type.fromCanonicalForm(offerType), offerSdp);
+            if (!setRemoteDescriptionSync(remoteOffer)) {
+                Log.e(TAG, "setRemoteDescription failed");
+                return;
+            }
+
+            SessionDescription answer = createAnswerSync();
+            if (answer == null) {
+                Log.e(TAG, "createAnswer failed");
+                return;
+            }
+            if (!setLocalDescriptionSync(answer)) {
+                Log.e(TAG, "setLocalDescription failed");
+                return;
+            }
+
+            JSONObject answerBody = new JSONObject();
+            answerBody.put("type", answer.type.canonicalForm());
+            answerBody.put("sdp", answer.description);
+            int code = putJson(RTDB + "/calls/" + callId + "/answer.json", answerBody.toString());
+            Log.d(TAG, "answer published HTTP " + code);
+
+            startIcePolling();
+        } catch (Exception e) {
+            Log.e(TAG, "runCalleeSignaling fail", e);
+        }
+    }
+
+    private void publishIce(IceCandidate c) {
+        try {
+            if (activeCallId == null || myUid == null || idToken == null) return;
+            JSONObject body = new JSONObject();
+            body.put("candidate", c.sdp);
+            body.put("sdpMid", c.sdpMid);
+            body.put("sdpMLineIndex", c.sdpMLineIndex);
+            // Web uses candidate.toJSON() — also send sdpMid/index style
+            String path = RTDB + "/calls/" + activeCallId + "/candidates/" + myUid + ".json";
+            int code = postJson(path, body.toString());
+            Log.d(TAG, "ICE publish HTTP " + code);
+        } catch (Exception e) {
+            Log.e(TAG, "publishIce fail", e);
+        }
+    }
+
+    private void startIcePolling() {
+        if (!icePollRunning.compareAndSet(false, true)) return;
+        new Thread(() -> {
+            try {
+                for (int i = 0; i < 90 && icePollRunning.get(); i++) {
+                    pollRemoteIce();
+                    Thread.sleep(1000);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "ICE poll end", e);
+            } finally {
+                icePollRunning.set(false);
+            }
+        }, "yaaro-ice-poll").start();
+    }
+
+    private void pollRemoteIce() {
+        try {
+            if (callerUid == null || callerUid.isEmpty() || activeCallId == null) return;
+            JSONObject all = getJson(
+                    RTDB + "/calls/" + activeCallId + "/candidates/" + callerUid + ".json");
+            if (all == null) return;
+            Iterator<String> keys = all.keys();
+            while (keys.hasNext()) {
+                String key = keys.next();
+                if (seenRemoteIce.contains(key)) continue;
+                seenRemoteIce.add(key);
+                JSONObject c = all.optJSONObject(key);
+                if (c == null) continue;
+                String cand = c.optString("candidate", null);
+                if (cand == null || cand.isEmpty()) continue;
+                String mid = c.optString("sdpMid", "0");
+                int index = c.optInt("sdpMLineIndex", 0);
+                IceCandidate ice = new IceCandidate(mid, index, cand);
+                if (peerConnection != null) {
+                    peerConnection.addIceCandidate(ice);
+                    Log.d(TAG, "remote ICE added " + key);
+                }
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "pollRemoteIce", e);
+        }
+    }
+
+    private boolean setRemoteDescriptionSync(SessionDescription sdp) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean ok = new AtomicBoolean(false);
+        peerConnection.setRemoteDescription(new SdpObserver() {
+            @Override public void onCreateSuccess(SessionDescription sessionDescription) {}
+            @Override public void onSetSuccess() { ok.set(true); latch.countDown(); }
+            @Override public void onCreateFailure(String s) { latch.countDown(); }
+            @Override public void onSetFailure(String s) {
+                Log.e(TAG, "setRemote fail " + s);
+                latch.countDown();
+            }
+        }, sdp);
+        latch.await(15, TimeUnit.SECONDS);
+        return ok.get();
+    }
+
+    private SessionDescription createAnswerSync() throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        final SessionDescription[] out = new SessionDescription[1];
+        MediaConstraints constraints = new MediaConstraints();
+        peerConnection.createAnswer(new SdpObserver() {
+            @Override public void onCreateSuccess(SessionDescription sessionDescription) {
+                out[0] = sessionDescription;
+                latch.countDown();
+            }
+            @Override public void onSetSuccess() {}
+            @Override public void onCreateFailure(String s) {
+                Log.e(TAG, "createAnswer fail " + s);
+                latch.countDown();
+            }
+            @Override public void onSetFailure(String s) { latch.countDown(); }
+        }, constraints);
+        latch.await(15, TimeUnit.SECONDS);
+        return out[0];
+    }
+
+    private boolean setLocalDescriptionSync(SessionDescription sdp) throws Exception {
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean ok = new AtomicBoolean(false);
+        peerConnection.setLocalDescription(new SdpObserver() {
+            @Override public void onCreateSuccess(SessionDescription sessionDescription) {}
+            @Override public void onSetSuccess() { ok.set(true); latch.countDown(); }
+            @Override public void onCreateFailure(String s) { latch.countDown(); }
+            @Override public void onSetFailure(String s) {
+                Log.e(TAG, "setLocal fail " + s);
+                latch.countDown();
+            }
+        }, sdp);
+        latch.await(15, TimeUnit.SECONDS);
+        return ok.get();
+    }
+
+    private JSONObject getJson(String urlNoAuth) throws Exception {
+        String url = urlNoAuth
+                + (urlNoAuth.contains("?") ? "&" : "?")
+                + "auth=" + URLEncoder.encode(idToken, "UTF-8");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                Log.e(TAG, "GET " + code + " " + urlNoAuth);
+                return null;
+            }
+            String body = readStream(c.getInputStream());
+            if (body == null || body.equals("null") || body.isEmpty()) return null;
+            return new JSONObject(body);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private int putJson(String urlNoAuth, String json) throws Exception {
+        String url = urlNoAuth
+                + (urlNoAuth.contains("?") ? "&" : "?")
+                + "auth=" + URLEncoder.encode(idToken, "UTF-8");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setRequestMethod("PUT");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            c.getOutputStream().write(bytes);
+            return c.getResponseCode();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private int postJson(String urlNoAuth, String json) throws Exception {
+        String url = urlNoAuth
+                + (urlNoAuth.contains("?") ? "&" : "?")
+                + "auth=" + URLEncoder.encode(idToken, "UTF-8");
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            c.getOutputStream().write(bytes);
+            return c.getResponseCode();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static String readStream(InputStream in) throws Exception {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[2048];
+        int n;
+        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+        return bos.toString("UTF-8");
     }
 
     public synchronized void stop() {
+        icePollRunning.set(false);
         try {
             if (peerConnection != null) {
                 peerConnection.close();
@@ -145,7 +412,9 @@ public class YaaroNativeCallEngine {
         } catch (Exception e) {
             Log.e(TAG, "stop error", e);
         }
+        seenRemoteIce.clear();
         activeCallId = null;
+        callerUid = null;
         Log.d(TAG, "engine stopped");
     }
 
