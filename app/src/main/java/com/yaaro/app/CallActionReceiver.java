@@ -35,26 +35,20 @@ public class CallActionReceiver extends BroadcastReceiver {
         YaaroFirebaseMessagingService.cancelCallNotification(app, callId);
 
         if (YaaroFirebaseMessagingService.ACTION_ACCEPT.equals(action)) {
-            // Save pending accept for WebView
+            // Keep pending id (later native/Web bridge)
             app.getSharedPreferences("yaaro", Context.MODE_PRIVATE)
                 .edit()
                 .putString("pending_accept_call_id", callId)
                 .apply();
 
-            // Open app over lock screen
-            Intent open = new Intent(app, MainActivity.class);
-            open.setAction(YaaroFirebaseMessagingService.ACTION_ACCEPT);
-            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                    | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                    | Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            open.putExtra(YaaroFirebaseMessagingService.EXTRA_FCM_ACTION, "accept");
-            open.putExtra(YaaroFirebaseMessagingService.EXTRA_CALL_ID, callId);
-            open.putExtra(
-                YaaroFirebaseMessagingService.EXTRA_FROM_NAME,
-                intent.getStringExtra(YaaroFirebaseMessagingService.EXTRA_FROM_NAME)
+            String fromName = intent.getStringExtra(
+                YaaroFirebaseMessagingService.EXTRA_FROM_NAME
             );
-            app.startActivity(open);
+            if (fromName == null) fromName = "Yaaro";
+
+            // Phase N2: start call service — do NOT open MainActivity UI
+            CallForegroundService.startAccept(app, callId, fromName);
+
             pending.finish();
             return;
         }
