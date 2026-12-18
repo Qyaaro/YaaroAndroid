@@ -1,5 +1,6 @@
 package com.yaaro.app;
-
+import java.net.HttpURLConnection;
+import java.net.URL;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -11,7 +12,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
-
+import android.content.SharedPreferences;
 import androidx.core.app.NotificationCompat;
 
 /**
@@ -84,6 +85,11 @@ public class CallForegroundService extends Service {
 
         Log.d(TAG, "Service started action=" + action + " callId=" + callId);
 
+        if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
+            final String cid = callId;
+            new Thread(() -> markCallAnswered(cid)).start();
+        }
+        
         // N2-5/N2-6: native WebRTC accept will start here
         return START_STICKY;
     }
@@ -125,6 +131,84 @@ public class CallForegroundService extends Service {
         }
     }
 
+private void markCallAnswered(String callId) {
+        try {
+            SharedPreferences prefs = getSharedPreferences("yaaro", MODE_PRIVATE);
+            String token = prefs.getString("firebase_id_token", "");
+            String uid = prefs.getString("firebase_uid", "");
+            if (token == null || token.isEmpty()) {
+                Log.e(TAG, "No firebase_id_token — cannot mark answered");
+                return;
+            }
+
+            // Project RTDB URL (yaaro Firebase)
+            String base =
+                "https://mychatapp-179f8-default-rtdb.firebaseio.com/calls/"
+                    + callId;
+
+            // 1) Read current status
+            String statusUrl = base + "/status.json?auth=" + token;
+            String current = httpGet(statusUrl);
+            if (current != null) {
+                current = current.replace("\"", "").trim();
+            }
+            Log.d(TAG, "Current status=" + current);
+
+            if (current != null
+                    && !"ringing".equals(current)
+                    && !"null".equals(current)
+                    && !current.isEmpty()) {
+                Log.d(TAG, "Skip answered — status already " + current);
+                return;
+            }
+
+            // 2) Write answered only when still ringing / empty
+            String putUrl = base + "/status.json?auth=" + token;
+            int code = httpPut(putUrl, "\"answered\"");
+            Log.d(TAG, "mark answered HTTP " + code + " uid=" + uid);
+        } catch (Exception e) {
+            Log.e(TAG, "markCallAnswered fail", e);
+        }
+    }
+
+    private static String httpGet(String urlStr) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        try {
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) {
+                Log.e(TAG, "GET fail " + code);
+                return null;
+            }
+            java.io.InputStream in = c.getInputStream();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toString("UTF-8");
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static int httpPut(String urlStr, String body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
+        try {
+            c.setRequestMethod("PUT");
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] bytes = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            c.getOutputStream().write(bytes);
+            return c.getResponseCode();
+        } finally {
+            c.disconnect();
+        }
+    }
+    
     @Override
     public void onDestroy() {
         Log.d(TAG, "Service stopped");
