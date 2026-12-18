@@ -85,9 +85,14 @@ public class CallForegroundService extends Service {
 
         Log.d(TAG, "Service started action=" + action + " callId=" + callId);
 
-        if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
+ if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
             final String cid = callId;
             new Thread(() -> markCallAnswered(cid)).start();
+            try {
+                YaaroNativeCallEngine.get().startAsCallee(getApplicationContext(), cid);
+            } catch (Exception e) {
+                Log.e(TAG, "native engine start fail", e);
+            }
         }
         
         // N2-5/N2-6: native WebRTC accept will start here
@@ -211,6 +216,9 @@ private void markCallAnswered(String callId) {
     
     @Override
     public void onDestroy() {
+        try {
+            YaaroNativeCallEngine.get().stop();
+        } catch (Exception ignored) {}
         Log.d(TAG, "Service stopped");
         super.onDestroy();
     }
