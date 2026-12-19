@@ -135,8 +135,7 @@ public class YaaroFirebaseMessagingService extends FirebaseMessagingService {
                 .setContentIntent(contentPending)
                 .addAction(0, "Decline", declinePending)
                 .addAction(0, "Accept", acceptPending)
-                .setFullScreenIntent(contentPending, true);
-
+                
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (nm != null) {
             nm.notify(notifyId, builder.build());
