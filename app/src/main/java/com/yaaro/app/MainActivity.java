@@ -189,7 +189,14 @@ public class MainActivity extends AppCompatActivity {
                     .putString("firebase_id_token", token == null ? "" : token)
                     .apply();
             }
-
+            @JavascriptInterface
+            public void setFirebaseRefreshToken(String token) {
+                getSharedPreferences("yaaro", MODE_PRIVATE)
+                    .edit()
+                    .putString("firebase_refresh_token", token == null ? "" : token)
+                    .apply();
+            }
+            
             @JavascriptInterface
             public void setFirebaseUid(String uid) {
                 getSharedPreferences("yaaro", MODE_PRIVATE)
