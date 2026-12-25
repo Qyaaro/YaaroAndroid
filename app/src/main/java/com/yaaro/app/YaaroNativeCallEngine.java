@@ -45,7 +45,8 @@ public class YaaroNativeCallEngine {
     private static final String TAG = "YaaroNativeCall";
     private static final String RTDB =
             "https://mychatapp-179f8-default-rtdb.firebaseio.com";
-
+private static final String FIREBASE_API_KEY =
+            "AIzaSyDJ-ndJ6FNMq1GcmkPE7oym6Vaq_FC4bgg";
     private static YaaroNativeCallEngine instance;
 
     private PeerConnectionFactory factory;
@@ -105,13 +106,13 @@ public class YaaroNativeCallEngine {
     private void runCalleeSignaling(Context app, String callId) {
         try {
             SharedPreferences prefs = app.getSharedPreferences("yaaro", Context.MODE_PRIVATE);
-            idToken = prefs.getString("firebase_id_token", "");
+            idToken = ensureFreshIdToken(app);
             myUid = prefs.getString("firebase_uid", "");
             if (idToken == null || idToken.isEmpty() || myUid == null || myUid.isEmpty()) {
-                Log.e(TAG, "Missing token/uid");
+                Log.e(TAG, "Missing token/uid after refresh");
                 return;
             }
-
+ 
             ensureInit(app);
             activeCallId = callId;
 
@@ -392,7 +393,65 @@ public class YaaroNativeCallEngine {
         while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
         return bos.toString("UTF-8");
     }
+public static String ensureFreshIdToken(Context context) {
+        SharedPreferences prefs =
+                context.getSharedPreferences("yaaro", Context.MODE_PRIVATE);
+        String idToken = prefs.getString("firebase_id_token", "");
+        String refreshToken = prefs.getString("firebase_refresh_token", "");
 
+        if (refreshToken == null || refreshToken.isEmpty()) {
+            Log.w(TAG, "No refresh_token — using existing id_token");
+            return idToken != null ? idToken : "";
+        }
+
+        HttpURLConnection c = null;
+        try {
+            URL url = new URL(
+                    "https://securetoken.googleapis.com/v1/token?key="
+                            + FIREBASE_API_KEY);
+            c = (HttpURLConnection) url.openConnection();
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(10000);
+            c.setReadTimeout(10000);
+            c.setDoOutput(true);
+            c.setRequestProperty(
+                    "Content-Type", "application/x-www-form-urlencoded");
+
+            String body = "grant_type=refresh_token&refresh_token="
+                    + URLEncoder.encode(refreshToken, "UTF-8");
+            c.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
+
+            int code = c.getResponseCode();
+            InputStream stream = (code >= 200 && code < 300)
+                    ? c.getInputStream()
+                    : c.getErrorStream();
+            String resp = readStream(stream);
+
+            if (code < 200 || code >= 300) {
+                Log.e(TAG, "Token refresh HTTP " + code + " " + resp);
+                return idToken != null ? idToken : "";
+            }
+
+            JSONObject json = new JSONObject(resp);
+            String newId = json.optString("id_token", "");
+            String newRefresh = json.optString("refresh_token", refreshToken);
+
+            if (!newId.isEmpty()) {
+                prefs.edit()
+                        .putString("firebase_id_token", newId)
+                        .putString("firebase_refresh_token", newRefresh)
+                        .apply();
+                Log.d(TAG, "Token refreshed OK");
+                return newId;
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Token refresh fail", e);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+        return idToken != null ? idToken : "";
+    }
+    
     public synchronized void stop() {
         icePollRunning.set(false);
         try {
