@@ -138,11 +138,11 @@ public class CallForegroundService extends Service {
 
 private void markCallAnswered(String callId) {
         try {
+            String token = YaaroNativeCallEngine.ensureFreshIdToken(this);
             SharedPreferences prefs = getSharedPreferences("yaaro", MODE_PRIVATE);
-            String token = prefs.getString("firebase_id_token", "");
             String uid = prefs.getString("firebase_uid", "");
             if (token == null || token.isEmpty()) {
-                Log.e(TAG, "No firebase_id_token — cannot mark answered");
+                Log.e(TAG, "No firebase_id_token – cannot mark answered");
                 return;
             }
 
