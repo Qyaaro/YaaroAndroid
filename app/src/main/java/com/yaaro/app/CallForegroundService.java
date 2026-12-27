@@ -90,13 +90,10 @@ if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
             final Context appCtx = getApplicationContext();
             new Thread(() -> {
                 try {
-                    markCallAnswered(cid);
-                    clearIncomingForMe(cid);
+                    boolean marked = markCallAnswered(cid);
+                    Log.d(TAG, "markCallAnswered ok=" + marked);
+                    // pending / incoming yahan MAT hatao
                     YaaroNativeCallEngine.get().startAsCallee(appCtx, cid);
-                    appCtx.getSharedPreferences("yaaro", MODE_PRIVATE)
-                            .edit()
-                            .remove("pending_accept_call_id")
-                            .apply();
                 } catch (Exception e) {
                     Log.e(TAG, "accept pipeline fail", e);
                 }
@@ -144,23 +141,22 @@ if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
         }
     }
 
-private void markCallAnswered(String callId) {
+private boolean markCallAnswered(String callId) {
         try {
             String token = YaaroNativeCallEngine.ensureFreshIdToken(this);
             SharedPreferences prefs = getSharedPreferences("yaaro", MODE_PRIVATE);
             String uid = prefs.getString("firebase_uid", "");
             if (token == null || token.isEmpty()) {
                 Log.e(TAG, "No firebase_id_token – cannot mark answered");
-                return;
+                return false;
             }
 
-            // Project RTDB URL (yaaro Firebase)
+            String encToken = java.net.URLEncoder.encode(token, "UTF-8");
             String base =
                 "https://mychatapp-179f8-default-rtdb.firebaseio.com/calls/"
                     + callId;
 
-            // 1) Read current status
-            String statusUrl = base + "/status.json?auth=" + token;
+            String statusUrl = base + "/status.json?auth=" + encToken;
             String current = httpGet(statusUrl);
             if (current != null) {
                 current = current.replace("\"", "").trim();
@@ -172,17 +168,19 @@ private void markCallAnswered(String callId) {
                     && !"null".equals(current)
                     && !current.isEmpty()) {
                 Log.d(TAG, "Skip answered — status already " + current);
-                return;
+                return true;
             }
 
-            // 2) Write answered only when still ringing / empty
-            String putUrl = base + "/status.json?auth=" + token;
+            String putUrl = base + "/status.json?auth=" + encToken;
             int code = httpPut(putUrl, "\"answered\"");
             Log.d(TAG, "mark answered HTTP " + code + " uid=" + uid);
+            return code >= 200 && code < 300;
         } catch (Exception e) {
             Log.e(TAG, "markCallAnswered fail", e);
+            return false;
         }
     }
+    
 private void clearIncomingForMe(String callId) {
         try {
             String token = YaaroNativeCallEngine.ensureFreshIdToken(this);
@@ -192,8 +190,9 @@ private void clearIncomingForMe(String callId) {
                 Log.e(TAG, "clearIncoming: missing token/uid");
                 return;
             }
+            String encToken = java.net.URLEncoder.encode(token, "UTF-8");
             String url = "https://mychatapp-179f8-default-rtdb.firebaseio.com/incoming/"
-                    + uid + "/" + callId + ".json?auth=" + token;
+                    + uid + "/" + callId + ".json?auth=" + encToken;
             HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
             try {
                 c.setRequestMethod("DELETE");
