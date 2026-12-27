@@ -85,14 +85,22 @@ public class CallForegroundService extends Service {
 
         Log.d(TAG, "Service started action=" + action + " callId=" + callId);
 
- if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
+if ("accept".equals(action) && callId != null && !callId.isEmpty()) {
             final String cid = callId;
-            new Thread(() -> markCallAnswered(cid)).start();
-            try {
-                YaaroNativeCallEngine.get().startAsCallee(getApplicationContext(), cid);
-            } catch (Exception e) {
-                Log.e(TAG, "native engine start fail", e);
-            }
+            final Context appCtx = getApplicationContext();
+            new Thread(() -> {
+                try {
+                    markCallAnswered(cid);
+                    clearIncomingForMe(cid);
+                    YaaroNativeCallEngine.get().startAsCallee(appCtx, cid);
+                    appCtx.getSharedPreferences("yaaro", MODE_PRIVATE)
+                            .edit()
+                            .remove("pending_accept_call_id")
+                            .apply();
+                } catch (Exception e) {
+                    Log.e(TAG, "accept pipeline fail", e);
+                }
+            }, "yaaro-accept").start();
         }
         
         // N2-5/N2-6: native WebRTC accept will start here
@@ -175,7 +183,32 @@ private void markCallAnswered(String callId) {
             Log.e(TAG, "markCallAnswered fail", e);
         }
     }
-
+private void clearIncomingForMe(String callId) {
+        try {
+            String token = YaaroNativeCallEngine.ensureFreshIdToken(this);
+            SharedPreferences prefs = getSharedPreferences("yaaro", MODE_PRIVATE);
+            String uid = prefs.getString("firebase_uid", "");
+            if (token == null || token.isEmpty() || uid == null || uid.isEmpty()) {
+                Log.e(TAG, "clearIncoming: missing token/uid");
+                return;
+            }
+            String url = "https://mychatapp-179f8-default-rtdb.firebaseio.com/incoming/"
+                    + uid + "/" + callId + ".json?auth=" + token;
+            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+            try {
+                c.setRequestMethod("DELETE");
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                int code = c.getResponseCode();
+                Log.d(TAG, "clearIncoming HTTP " + code);
+            } finally {
+                c.disconnect();
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "clearIncoming fail", e);
+        }
+    }
+    
     private static String httpGet(String urlStr) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(urlStr).openConnection();
         try {
