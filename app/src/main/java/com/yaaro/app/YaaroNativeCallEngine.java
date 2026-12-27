@@ -207,7 +207,36 @@ private static final String FIREBASE_API_KEY =
             answerBody.put("sdp", answer.description);
             int code = putJson(RTDB + "/calls/" + callId + "/answer.json", answerBody.toString());
             Log.d(TAG, "answer published HTTP " + code);
+            
+Log.d(TAG, "answer published HTTP " + code);
 
+                // Success par hi incoming + pending clear (web fallback safe)
+                if (code >= 200 && code < 300) {
+                    try {
+                        String enc = java.net.URLEncoder.encode(idToken, "UTF-8");
+                        String delUrl = RTDB + "/incoming/" + myUid + "/" + callId + ".json?auth=" + enc;
+                        HttpURLConnection dc = (HttpURLConnection) new URL(delUrl).openConnection();
+                        try {
+                            dc.setRequestMethod("DELETE");
+                            dc.setConnectTimeout(8000);
+                            dc.setReadTimeout(8000);
+                            int dcode = dc.getResponseCode();
+                            Log.d(TAG, "clearIncoming after answer HTTP " + dcode);
+                        } finally {
+                            dc.disconnect();
+                        }
+                        app.getSharedPreferences("yaaro", Context.MODE_PRIVATE)
+                                .edit()
+                                .remove("pending_accept_call_id")
+                                .apply();
+                        Log.d(TAG, "pending_accept cleared after answer success");
+                    } catch (Exception ce) {
+                        Log.e(TAG, "post-answer cleanup fail", ce);
+                    }
+                }
+
+                startIcePolling();
+            
             startIcePolling();
         } catch (Exception e) {
             Log.e(TAG, "runCalleeSignaling fail", e);
