@@ -63,7 +63,7 @@ public class CallActionReceiver extends BroadcastReceiver {
             try {
                 SharedPreferences prefs =
                     app.getSharedPreferences("yaaro", Context.MODE_PRIVATE);
-                String token = prefs.getString("firebase_id_token", "");
+                String token = YaaroNativeCallEngine.ensureFreshIdToken(app);
                 String uid = prefs.getString("firebase_uid", "");
                 if (token == null || token.isEmpty() ||
                     uid == null || uid.isEmpty()) {
@@ -92,6 +92,46 @@ public class CallActionReceiver extends BroadcastReceiver {
                     }
                     int code = c.getResponseCode();
                     Log.d("YaaroDecline", "HTTP " + code);
+        // Safety: clear incoming even if Worker is slow/fails
+                    try {
+                        if (token != null && !token.isEmpty() && uid != null && !uid.isEmpty()) {
+                            String delUrl =
+                                "https://mychatapp-179f8-default-rtdb.firebaseio.com/incoming/"
+                                    + uid + "/" + callId + ".json?auth=" + token;
+                            HttpURLConnection del =
+                                (HttpURLConnection) new URL(delUrl).openConnection();
+                            try {
+                                del.setRequestMethod("DELETE");
+                                del.setConnectTimeout(5000);
+                                del.setReadTimeout(5000);
+                                int delCode = del.getResponseCode();
+                                Log.d("YaaroDecline", "clearIncoming HTTP " + delCode);
+                            } finally {
+                                del.disconnect();
+                            }
+
+                            // status rejected if still ringing
+                            String stUrl =
+                                "https://mychatapp-179f8-default-rtdb.firebaseio.com/calls/"
+                                    + callId + "/status.json?auth=" + token;
+                            HttpURLConnection st =
+                                (HttpURLConnection) new URL(stUrl).openConnection();
+                            try {
+                                st.setRequestMethod("PUT");
+                                st.setConnectTimeout(5000);
+                                st.setReadTimeout(5000);
+                                st.setDoOutput(true);
+                                st.setRequestProperty("Content-Type", "application/json");
+                                st.getOutputStream().write("\"rejected\"".getBytes(StandardCharsets.UTF_8));
+                                int stCode = st.getResponseCode();
+                                Log.d("YaaroDecline", "status rejected HTTP " + stCode);
+                            } finally {
+                                st.disconnect();
+                            }
+                        }
+                    } catch (Exception clearEx) {
+                        Log.e("YaaroDecline", "local clear fail", clearEx);
+                    }               
                 } finally {
                     c.disconnect();
                 }
