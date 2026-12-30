@@ -188,18 +188,18 @@ private static final String FIREBASE_API_KEY =
             }
             peerConnection.addTrack(localAudioTrack);
 
-            // Web offer mein video hota hai — answer mein video m-line hona zaroori
+
             try {
                 peerConnection.addTransceiver(
                         "video",
-                        new PeerConnection.RtpTransceiverInit(
-                                PeerConnection.RtpTransceiverDirection.RECV_ONLY));
+                        new org.webrtc.RtpTransceiver.RtpTransceiverInit(
+                                org.webrtc.RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
                 Log.d(TAG, "video transceiver RECV_ONLY added");
             } catch (Exception te) {
                 Log.e(TAG, "video transceiver fail", te);
             }
             
-            SessionDescription remoteOffer =
+                 SessionDescription remoteOffer =
                     new SessionDescription(SessionDescription.Type.fromCanonicalForm(offerType), offerSdp);
             if (!setRemoteDescriptionSync(remoteOffer)) {
                 Log.e(TAG, "setRemoteDescription failed");
