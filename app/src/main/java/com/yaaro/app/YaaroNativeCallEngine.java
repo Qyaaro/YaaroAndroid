@@ -222,7 +222,6 @@ private static final String FIREBASE_API_KEY =
             int code = putJson(RTDB + "/calls/" + callId + "/answer.json", answerBody.toString());
             Log.d(TAG, "answer published HTTP " + code);
             
-Log.d(TAG, "answer published HTTP " + code);
 
                 // Success par hi incoming + pending clear (web fallback safe)
                 if (code >= 200 && code < 300) {
