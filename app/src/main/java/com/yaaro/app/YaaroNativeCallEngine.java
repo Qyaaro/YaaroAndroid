@@ -187,17 +187,16 @@ private static final String FIREBASE_API_KEY =
                 return;
             }
             peerConnection.addTrack(localAudioTrack);
-
-
+         
             try {
                 peerConnection.addTransceiver(
-                        "video",
+                        org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
                         new org.webrtc.RtpTransceiver.RtpTransceiverInit(
                                 org.webrtc.RtpTransceiver.RtpTransceiverDirection.RECV_ONLY));
                 Log.d(TAG, "video transceiver RECV_ONLY added");
             } catch (Exception te) {
                 Log.e(TAG, "video transceiver fail", te);
-            }
+            } 
             
                  SessionDescription remoteOffer =
                     new SessionDescription(SessionDescription.Type.fromCanonicalForm(offerType), offerSdp);
