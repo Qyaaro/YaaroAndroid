@@ -175,16 +175,30 @@ private static final String FIREBASE_API_KEY =
                 @Override public void onDataChannel(org.webrtc.DataChannel d) {}
                 @Override public void onRenegotiationNeeded() {}
                 @Override public void onAddTrack(RtpReceiver r, MediaStream[] streams) {
-                    Log.d(TAG, "remote track kind=" + (r != null && r.track() != null ? r.track().kind() : "?"));
+                    if (r != null && r.track() != null) {
+                        r.track().setEnabled(true);
+                        Log.d(TAG, "remote track kind=" + r.track().kind() + " enabled");
+                    }
                 }
             });
 
-            if (peerConnection == null) {
+           if (peerConnection == null) {
                 Log.e(TAG, "peerConnection null");
                 return;
             }
             peerConnection.addTrack(localAudioTrack);
 
+            // Web offer mein video hota hai — answer mein video m-line hona zaroori
+            try {
+                peerConnection.addTransceiver(
+                        "video",
+                        new PeerConnection.RtpTransceiverInit(
+                                PeerConnection.RtpTransceiverDirection.RECV_ONLY));
+                Log.d(TAG, "video transceiver RECV_ONLY added");
+            } catch (Exception te) {
+                Log.e(TAG, "video transceiver fail", te);
+            }
+            
             SessionDescription remoteOffer =
                     new SessionDescription(SessionDescription.Type.fromCanonicalForm(offerType), offerSdp);
             if (!setRemoteDescriptionSync(remoteOffer)) {
@@ -234,8 +248,6 @@ Log.d(TAG, "answer published HTTP " + code);
                         Log.e(TAG, "post-answer cleanup fail", ce);
                     }
                 }
-
-                startIcePolling();
             
             startIcePolling();
         } catch (Exception e) {
